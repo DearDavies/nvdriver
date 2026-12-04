@@ -1474,6 +1474,69 @@ static struct nv_rs_kms_memory *kms_import_memory_fd(struct nv_rs_kms_device *de
 	return &entry->mem;
 }
 
+/* Backs an imported PRIME DMA-BUF scatterlist with an RM memory handle in `dev->h_client`
+ * so `DRM_IOCTL_NVIDIA_GEM_EXPORT_DMABUF_MEMORY` can export it via `0x00003d05`
+ * (`NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD`). */
+static struct nv_rs_kms_memory *kms_import_dmabuf_sgt(struct nv_rs_kms_device *dev,
+						      u64 dma_addr, u64 size, u8 is_vidmem)
+{
+	struct nv_rs_kms_mem_entry *entry;
+	u64 hid, aligned_size, max_bytes;
+	u32 h_mem = 0;
+
+	if (!dev || size == 0)
+		return NULL;
+
+	max_bytes = (u64)max_alloc_mb << 20;
+	aligned_size = PAGE_ALIGN(size);
+	if (aligned_size == 0 || aligned_size > max_bytes)
+		return NULL;
+
+	hid = (u64)atomic64_inc_return(&nv_rs_kms_handle_gen);
+	if (dev->h_client != 0) {
+		u32 slot = (u32)(hid & 0xffffU);
+		u32 candidate = NV_KMS_H_FB_MEM_BASE + slot;
+		u8 mp[128];
+		u32 owner_tag = 0x4b4d5300U; /* "KMS\0" */
+		u32 alloc_flags = 0x00008000U; /* NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED */
+		u32 alloc_attr = (1U << 25) | (2U << 23); /* LOCATION_PCI | PAGE_64K */
+		u64 req_align = PAGE_SIZE;
+		u32 st;
+
+		memset(mp, 0, sizeof(mp));
+		memcpy(mp + 0x00, &owner_tag, 4);
+		memcpy(mp + 0x08, &alloc_flags, 4);
+		memcpy(mp + 0x18, &alloc_attr, 4);
+		memcpy(mp + 0x40, &aligned_size, 8);
+		memcpy(mp + 0x48, &req_align, 8);
+		memcpy(mp + 0x50, &dma_addr, 8);
+		st = kms_rm_alloc_sized(dev->h_client, NV_KMS_H_DEVICE, candidate, 0x003eU,
+					mp, sizeof(mp));
+		if (st != 0)
+			return NULL;
+		h_mem = candidate;
+	}
+
+	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
+	if (!entry) {
+		if (h_mem && dev->h_client)
+			kms_rm_free(dev->h_client, NV_KMS_H_DEVICE, h_mem);
+		return NULL;
+	}
+	entry->mem.handle_id = hid;
+	entry->mem.size = aligned_size;
+	entry->mem.page_count = (u32)(aligned_size >> PAGE_SHIFT);
+	entry->mem.is_vidmem = is_vidmem ? 1 : 0;
+	entry->mem.bar1_phys = dma_addr;
+	entry->mem.rm_mem_handle = h_mem;
+	entry->mem.refcount = 1;
+
+	mutex_lock(&nv_rs_kms_lock);
+	list_add_tail(&entry->link, &dev->mem_list);
+	mutex_unlock(&nv_rs_kms_lock);
+	return &entry->mem;
+}
+
 static int kms_export_memory(struct nv_rs_kms_device *dev,
 			     struct nv_rs_kms_memory *mem, u64 *out_handle_id)
 {
@@ -2268,6 +2331,7 @@ int nv_rs_kms_get_ops(struct nv_rs_kms_ops *out_ops)
 	out_ops->alloc_memory            = kms_alloc_memory;
 	out_ops->import_memory           = kms_import_memory;
 	out_ops->import_memory_fd        = kms_import_memory_fd;
+	out_ops->import_dmabuf_sgt       = kms_import_dmabuf_sgt;
 	out_ops->export_memory           = kms_export_memory;
 	out_ops->export_memory_fd        = kms_export_memory_fd;
 	out_ops->free_memory             = kms_free_memory;

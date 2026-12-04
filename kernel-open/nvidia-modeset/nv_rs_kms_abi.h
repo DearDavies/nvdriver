@@ -208,6 +208,8 @@ struct nv_rs_kms_ops {
 						  u64 handle_id, u64 size);
 	struct nv_rs_kms_memory *(*import_memory_fd)(struct nv_rs_kms_device *dev,
 						     u32 fd, u64 size, u8 is_vidmem);
+	struct nv_rs_kms_memory *(*import_dmabuf_sgt)(struct nv_rs_kms_device *dev,
+						      u64 dma_addr, u64 size, u8 is_vidmem);
 	int (*export_memory)(struct nv_rs_kms_device *dev,
 			     struct nv_rs_kms_memory *mem, u64 *out_handle_id);
 	int (*export_memory_fd)(struct nv_rs_kms_device *dev,

@@ -1490,9 +1490,28 @@ static int nv_rs_ioctl_gem_export_dmabuf_memory(struct drm_device *dev,
 		goto out;
 	}
 	if (!p->nvkms_params_ptr || p->nvkms_params_size != sizeof(u32) ||
-	    !nv_gem->kms_mem || !nv_kms.export_memory_fd) {
+	    !nv_dev->kms_dev || !nv_kms.export_memory_fd) {
 		ret = -EINVAL;
 		goto out;
+	}
+	if (!READ_ONCE(nv_gem->kms_mem)) {
+		struct nv_rs_kms_memory *imported;
+
+		if (!nv_gem->import_sgt || !nv_gem->import_sgt->sgl ||
+		    !nv_kms.import_dmabuf_sgt) {
+			ret = -EINVAL;
+			goto out;
+		}
+		imported = nv_kms.import_dmabuf_sgt(
+			nv_dev->kms_dev,
+			(u64)sg_dma_address(nv_gem->import_sgt->sgl),
+			(u64)obj->size, 0);
+		if (!imported) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		if (cmpxchg(&nv_gem->kms_mem, NULL, imported) != NULL)
+			nv_kms.free_memory(nv_dev->kms_dev, imported);
 	}
 	{
 		u32 export_fd = 0;
@@ -1504,7 +1523,7 @@ static int nv_rs_ioctl_gem_export_dmabuf_memory(struct drm_device *dev,
 			goto out;
 		}
 		ret = nv_kms.export_memory_fd(nv_dev->kms_dev,
-					      nv_gem->kms_mem, export_fd);
+					      READ_ONCE(nv_gem->kms_mem), export_fd);
 	}
 out:
 	drm_gem_object_put(obj);
